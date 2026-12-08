@@ -11,7 +11,7 @@ const modes = {outline: "沿外缘逐点点击，至少 8 点，提交时自动�
 const emptySketch = () => ({outline: [], veins: [], base: null, tip: null});
 let sketch = emptySketch(), activeCase = null, activeVerdict = null;
 let mode = "outline", pending = [], edits = [], candidateIndex = 0, channel = "proportion";
-let data = null, busy = false;
+let data = null, busy = false, duplicateInfo = null;
 
 async function request(path, payload) {
   const response = await fetch(path, payload === undefined ? {} : {
@@ -122,6 +122,7 @@ function draft(form, title) {
   activeCase = activeVerdict = null;
   edits = [];
   pending = [];
+  duplicateInfo = null;
   mode = "outline";
   channel = "proportion";
   drawing.dataset.frame = form.outline.length ? "" : "fixed";
@@ -133,6 +134,7 @@ function draft(form, title) {
 
 function openCase(item, verdictId = item.active_verdict ?? item.verdicts[0]?.id) {
   activeCase = item;
+  duplicateInfo = null;
   sketch = item.sketch;
   el("title").value = item.title;
   el("case-list").value = item.id;
@@ -160,7 +162,39 @@ function evidenceLabel(name, part) {
   return labels[name] + " · " + metrics + " · 距离 " + fmt(part.distance);
 }
 
+function renderDuplicateNotice() {
+  const box = el("duplicate-notice");
+  if (!box) return;
+  if (!duplicateInfo || duplicateInfo.caseId !== activeCase?.id) {
+    box.hidden = true;
+    box.replaceChildren();
+    return;
+  }
+  const taxonName = data?.taxa?.[duplicateInfo.taxon] ?? duplicateInfo.taxon;
+  box.hidden = false;
+  box.replaceChildren();
+  const heading = document.createElement("p");
+  heading.className = "duplicate-title";
+  heading.textContent = "识别为重复转画 · 已有参照「" + taxonName + " · " + duplicateInfo.title + "」";
+  const note = document.createElement("p");
+  note.className = "caption";
+  note.textContent = "转动、等比放大、更换外缘起点或沿同一边加密采样都与该参照是同一张图；本次未新增参照，后续判读的参考总数不变。";
+  box.append(heading, note);
+  if (duplicateInfo.case_id) {
+    const open = document.createElement("button");
+    open.type = "button";
+    open.textContent = "打开该已有参照的观察稿";
+    open.onclick = () => perform(async () => {
+      openCase(await request("/api/cases/" + duplicateInfo.case_id));
+      await loadLists();
+      status("已打开重复指向的已有观察稿。");
+    });
+    box.append(open);
+  }
+}
+
 function renderResults() {
+  renderDuplicateNotice();
   const result = activeVerdict?.result;
   const outcome = el("outcome");
   outcome.dataset.rejected = String(Boolean(result && !result.suggested));
@@ -298,7 +332,15 @@ el("enroll").onsubmit = (event) => {
     const saved = await request("/api/cases/" + activeCase.id + "/enroll", {taxon});
     openCase(saved.case, activeVerdict.id);
     await loadLists();
-    status("补录完成。用当前库重判可查看采用新参照的结果。");
+    if (saved.duplicate) {
+      duplicateInfo = {caseId: saved.case.id, ...saved.duplicate_of};
+      renderDuplicateNotice();
+      const taxonName = data.taxa[saved.duplicate_of.taxon] ?? saved.duplicate_of.taxon;
+      status("重复转画 · 已指向已有参照「" + taxonName + " · " + saved.duplicate_of.title +
+        "」，未新增参照，参考总数仍为 " + data.reference_count + " 张。");
+    } else {
+      status("补录完成。用当前库重判可查看采用新参照的结果。");
+    }
   });
 };
 

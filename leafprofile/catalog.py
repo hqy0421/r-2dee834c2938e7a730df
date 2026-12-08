@@ -69,6 +69,12 @@ class Store:
                 ).fetchone()), False
             return {"id": ref.id, "taxon": ref.taxon, "title": ref.title}, True
 
+    def reference_case_id(self, ref_id):
+        """Source case of an enrolled reference; None for seeded collection refs."""
+        with self.connection() as db:
+            row = db.execute("SELECT case_id FROM refs WHERE id = ?", (ref_id,)).fetchone()
+            return row["case_id"] if row is not None else None
+
     def cases(self):
         with self.connection() as db:
             return [dict(row) for row in db.execute("""

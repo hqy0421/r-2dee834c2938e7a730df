@@ -2,6 +2,7 @@
 
 from uuid import uuid4
 
+from .duplicates import find_duplicate
 from .features import describe
 from .geometry import parse_sketch
 from .matcher import OfflineMatcher, Reference
@@ -57,8 +58,33 @@ class Desk:
         if not isinstance(taxon, str) or taxon not in TAXA:
             raise DeskError("请选择展馆内的标本类。")
         case = self.load(case_id)
-        ref = Reference(uuid4().hex, taxon, title_of(title, case["title"]), case["sketch"])
+        title = title_of(title, case["title"])
+        if case["enrolled"] is not None:
+            # The same observation is enrolled again: stay idempotent and keep
+            # the original taxon-conflict rule.
+            record, added = self.store.add_reference(
+                Reference(uuid4().hex, taxon, title, case["sketch"]), case_id)
+            if not added and record["taxon"] != taxon:
+                raise DeskError("这张观察稿已补录到其他类。", 409)
+            return {"reference": record, "added": added, "case": self.load(case_id)}
+        # 转画守卫：同一图经转动、等比缩放、换外缘起点或沿边加密后再次补录时，
+        # 指向实际已有的参照，且不新增 refs 行（后续判读的参考总数不变）。
+        duplicate = find_duplicate(case["sketch"], self.store.snapshot())
+        if duplicate is not None:
+            ref = duplicate.reference
+            return {
+                "reference": {"id": ref.id, "taxon": ref.taxon, "title": ref.title},
+                "added": False,
+                "duplicate": True,
+                "duplicate_of": {
+                    "id": ref.id,
+                    "taxon": ref.taxon,
+                    "title": ref.title,
+                    "case_id": self.store.reference_case_id(ref.id),
+                    "match": duplicate.detail(),
+                },
+                "case": self.load(case_id),
+            }
+        ref = Reference(uuid4().hex, taxon, title, case["sketch"])
         record, added = self.store.add_reference(ref, case_id)
-        if not added and record["taxon"] != taxon:
-            raise DeskError("这张观察稿已补录到其他类。", 409)
         return {"reference": record, "added": added, "case": self.load(case_id)}
